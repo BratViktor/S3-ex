@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -13,31 +14,42 @@ import (
 )
 
 func main() {
-	cfg := config.Load()
-
+	const shutdownTimeout = 5 * time.Second
+	cfg, err := config.Load()
+	if err != nil {
+		log.Printf("failed to load config: %v", err)
+		os.Exit(1)
+	}
 	application, err := app.New(cfg)
 	if err != nil {
-		log.Fatal("Failed to create app:", err)
+		log.Printf("failed to create app: %v", err)
+		os.Exit(1)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	runErr := make(chan error, 1)
 
 	go func() {
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		<-sigChan
-		cancel()
-
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shutdownCancel()
-
-		if err := application.Shutdown(shutdownCtx); err != nil {
-			log.Printf("Shutdown error: %v", err)
-		}
+		runErr <- application.Run(ctx)
 	}()
 
-	if err := application.Run(ctx); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-runErr:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("application run error: %v", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		log.Printf("received shutdown signal")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := application.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown error: %v", err)
+		os.Exit(1)
 	}
 }

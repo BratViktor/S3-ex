@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
 	stdhttp "net/http"
+	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/credentials"
@@ -25,10 +27,10 @@ type App struct {
 func New(cfg *config.Config) (*App, error) {
 	log, err := logger.NewZapLogger(cfg.LogLevel, cfg.LogDevMode)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("init logger: %w", err)
 	}
 
-	log.Info("Starting application", "level", cfg.LogLevel)
+	log.Info("starting application", "level", cfg.LogLevel)
 
 	sess, err := session.NewSession(&aws.Config{
 		Region:           aws.String("us-east-1"),
@@ -38,27 +40,28 @@ func New(cfg *config.Config) (*App, error) {
 		DisableSSL:       aws.Bool(!cfg.S3UseSSL),
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create aws session: %w", err)
 	}
 
 	s3Client := s3.New(sess)
 
-	// Create bucket if not exists
-	_, err = s3Client.HeadBucket(&s3.HeadBucketInput{Bucket: aws.String(cfg.S3Bucket)})
-	if err != nil {
-		_, err = s3Client.CreateBucket(&s3.CreateBucketInput{Bucket: aws.String(cfg.S3Bucket)})
-		if err != nil {
-			return nil, err
-		}
+	// ensure bucket exists
+	if err := ensureBucket(s3Client, cfg.S3Bucket); err != nil {
+		return nil, fmt.Errorf("ensure bucket: %w", err)
 	}
 
 	repo := s3repo.NewClient(s3Client, cfg.S3Bucket)
-	imageUC := usecase.NewImageUseCase(repo, cfg.S3Bucket, log)
+
+	compressor := &usecase.DefaultCompressor{}
+
+	imageUC := usecase.NewImageUseCase(repo, cfg.S3Bucket, log, compressor)
+
 	handler := handlers.NewServer(imageUC, log)
 
 	server := &stdhttp.Server{
-		Addr:    ":" + cfg.ServerPort,
-		Handler: handler.Handler(),
+		Addr:              ":" + cfg.ServerPort,
+		Handler:           handler.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	return &App{
@@ -68,15 +71,30 @@ func New(cfg *config.Config) (*App, error) {
 	}, nil
 }
 
+func ensureBucket(client *s3.S3, bucket string) error {
+	_, err := client.HeadBucket(&s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	if err == nil {
+		return nil
+	}
+
+	_, err = client.CreateBucket(&s3.CreateBucketInput{Bucket: aws.String(bucket)})
+	if err != nil {
+		return fmt.Errorf("create bucket: %w", err)
+	}
+
+	return nil
+}
+
 func (a *App) Run(ctx context.Context) error {
-	a.log.Info("Server starting", "port", a.config.ServerPort)
+	a.log.Info("server starting", "port", a.config.ServerPort)
+
 	if err := a.server.ListenAndServe(); err != nil && err != stdhttp.ErrServerClosed {
-		return err
+		return fmt.Errorf("server error: %w", err)
 	}
 	return nil
 }
 
 func (a *App) Shutdown(ctx context.Context) error {
-	a.log.Info("Shutting down...")
+	a.log.Info("shutting down")
 	return a.server.Shutdown(ctx)
 }

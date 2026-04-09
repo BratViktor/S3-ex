@@ -1,9 +1,6 @@
-version: '3.8'
-
 services:
   minio:
     image: minio/minio:latest
-    container_name: minio
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -21,24 +18,14 @@ services:
 
   app:
     build: .
-    container_name: s3-app
     ports:
       - "8080:8080"
     depends_on:
       minio:
         condition: service_healthy
-    environment:
-      S3_ENDPOINT: minio:9000
-      S3_ACCESS_KEY: minioadmin
-      S3_SECRET_KEY: minioadmin
-      S3_USE_SSL: "false"
-      S3_BUCKET: myimages
-      SERVER_PORT: "8080"
-      LOG_LEVEL: "debug"
-      LOG_DEV_MODE: "true"
-    volumes:
-      - ./images:/app/images
-      - ./uploads:/app/uploads
+    env_file:
+      - .env
+    restart: unless-stopped
 
 volumes:
   minio_data:

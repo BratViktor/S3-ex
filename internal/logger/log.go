@@ -2,7 +2,7 @@ package logger
 
 import (
 	"context"
-	"os"
+	"fmt"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -23,30 +23,37 @@ func NewZapLogger(level string, isDev bool) (Logger, error) {
 		config = zap.NewProductionConfig()
 	}
 
-	var zapLevel zapcore.Level
-	switch level {
-	case "debug":
-		zapLevel = zapcore.DebugLevel
-	case "info":
-		zapLevel = zapcore.InfoLevel
-	case "warn":
-		zapLevel = zapcore.WarnLevel
-	case "error":
-		zapLevel = zapcore.ErrorLevel
-	default:
-		zapLevel = zapcore.InfoLevel
+	zapLevel, err := parseLevel(level)
+	if err != nil {
+		return nil, fmt.Errorf("parse log level: %w", err)
 	}
+
 	config.Level = zap.NewAtomicLevelAt(zapLevel)
 
 	logger, err := config.Build()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build logger: %w", err)
 	}
 
 	return &zapLogger{
 		logger: logger,
 		sugar:  logger.Sugar(),
 	}, nil
+}
+
+func parseLevel(level string) (zapcore.Level, error) {
+	switch level {
+	case "debug":
+		return zapcore.DebugLevel, nil
+	case "info":
+		return zapcore.InfoLevel, nil
+	case "warn":
+		return zapcore.WarnLevel, nil
+	case "error":
+		return zapcore.ErrorLevel, nil
+	default:
+		return zapcore.InfoLevel, fmt.Errorf("unknown log level: %s", level)
+	}
 }
 
 func (l *zapLogger) Debug(msg string, args ...interface{}) {
@@ -67,7 +74,6 @@ func (l *zapLogger) Error(msg string, args ...interface{}) {
 
 func (l *zapLogger) Fatal(msg string, args ...interface{}) {
 	l.sugar.Fatalw(msg, args...)
-	os.Exit(1)
 }
 
 func (l *zapLogger) DebugContext(ctx context.Context, msg string, args ...interface{}) {
@@ -94,30 +100,26 @@ func (l *zapLogger) With(args ...interface{}) Logger {
 }
 
 func (l *zapLogger) WithContext(ctx context.Context) Logger {
-	fields := []interface{}{}
-
-	if requestID := ctx.Value(RequestIDKey); requestID != nil {
-		fields = append(fields, "request_id", requestID)
-	}
-	if traceID := ctx.Value(TraceIDKey); traceID != nil {
-		fields = append(fields, "trace_id", traceID)
-	}
-
-	return l.With(fields...)
+	return l.With(extractFields(ctx)...)
 }
 
 func (l *zapLogger) withContext(ctx context.Context) *zap.SugaredLogger {
-	fields := []interface{}{}
-
-	if requestID := ctx.Value(RequestIDKey); requestID != nil {
-		fields = append(fields, "request_id", requestID)
-	}
-	if traceID := ctx.Value(TraceIDKey); traceID != nil {
-		fields = append(fields, "trace_id", traceID)
-	}
-
+	fields := extractFields(ctx)
 	if len(fields) > 0 {
 		return l.sugar.With(fields...)
 	}
 	return l.sugar
+}
+
+func extractFields(ctx context.Context) []interface{} {
+	fields := make([]interface{}, 0, 4)
+
+	if requestID := ctx.Value(RequestIDKey); requestID != nil {
+		fields = append(fields, "request_id", requestID)
+	}
+	if traceID := ctx.Value(TraceIDKey); traceID != nil {
+		fields = append(fields, "trace_id", traceID)
+	}
+
+	return fields
 }
